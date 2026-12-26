@@ -1,0 +1,191 @@
+# Pruebas unitarias de las reglas de alerta:  promtool test rules infra/prometheus/tests/ventasdw_test.yml
+rule_files:
+  - ../rules/ventasdw.yml
+
+evaluation_interval: 1m
+
+tests:
+  #   El ETL no se ejecuta con exito hace mas de 24 horas
+  - interval: 1m
+    input_series:
+      - series: 'etl_ultima_ejecucion_exitosa_timestamp{application="etl-service"}'
+        values: '1000+0x2000'          # constante: la ultima ejecucion exitosa fue en el segundo 1000
+    alert_rule_test:
+      - eval_time: 24h                 # hace 85400 s: todavia menos de 24 h
+        alertname: EtlSinEjecucionExitosa
+        exp_alerts: []
+      - eval_time: 26h                 # hace 92600 s: supera 24 h desde hace mas de 10 minutos
+        alertname: EtlSinEjecucionExitosa
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              application: etl-service
+            exp_annotations:
+              summary: "El ETL no tiene una ejecucion exitosa en mas de 24 horas"
+              description: "La ultima ejecucion exitosa fue hace 1d 1h 43m 20s. Revisa el dashboard <<ETL: salud de la carga>> y el historial en /api/v1/etl/ejecuciones."
+
+  - interval: 1m
+    input_series:
+      - series: 'etl_ultima_ejecucion_exitosa_timestamp{application="etl-service"}'
+        values: '90000+0x2000'         # una ejecucion reciente respecto del instante evaluado
+    alert_rule_test:
+      - eval_time: 26h                 # hace 3600 s
+        alertname: EtlSinEjecucionExitosa
+        exp_alerts: []
+
+  #  Una ejecucion fallida en la ultima hora
+  - interval: 1m
+    input_series:
+      - series: 'etl_ejecuciones_total{estado="FALLIDA", tipo="INCREMENTAL", application="etl-service"}'
+        values: '0 0 0 1 1 1 1 1 1 1'
+      - series: 'etl_ejecuciones_total{estado="EXITOSA", tipo="INCREMENTAL", application="etl-service"}'
+        values: '3 4 5 6 7 8 9 10 11 12'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: EtlEjecucionFallida
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: EtlEjecucionFallida
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              estado: FALLIDA
+              tipo: INCREMENTAL
+              application: etl-service
+            exp_annotations:
+              summary: "Fallo una ejecucion del ETL en la ultima hora"
+              description: "1 ejecucion(es) fallida(s). El mensaje del error queda en etl.ejecucion.mensaje."
+
+  #  Por que los contadores se registran en cero al arrancar (EtlMetricas): si la serie aparece ya en 1,
+  #      Prometheus no cuenta ese salto y la primera ejecucion fallida no dispara la alerta.
+  - interval: 1m
+    input_series:
+      - series: 'etl_ejecuciones_total{estado="FALLIDA", tipo="DESCONOCIDO", application="etl-service"}'
+        values: '_ _ _ 1 1 1 1 1 1 1'   # la serie nace en 1: increase() = 0
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: EtlEjecucionFallida
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'etl_ejecuciones_total{estado="FALLIDA", tipo="DESCONOCIDO", application="etl-service"}'
+        values: '0 0 0 1 1 1 1 1 1 1'   # registrada en 0 desde el arranque: se ve el salto de 0 a 1
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: EtlEjecucionFallida
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              estado: FALLIDA
+              tipo: DESCONOCIDO
+              application: etl-service
+            exp_annotations:
+              summary: "Fallo una ejecucion del ETL en la ultima hora"
+              description: "1 ejecucion(es) fallida(s). El mensaje del error queda en etl.ejecucion.mensaje."
+
+  #  Tasa de rechazo mayor al 5%
+  - interval: 1m
+    input_series:
+      - series: 'etl_filas_extraidas_total{application="etl-service"}'
+        values: '0+1000x120'
+      - series: 'etl_excepciones_total{regla="CANTIDAD_NO_POSITIVA", severidad="ERROR", application="etl-service"}'
+        values: '0+80x120'             # 8% de lo extraido
+      - series: 'etl_excepciones_total{regla="PRECIO_NULO", severidad="CORREGIDO", application="etl-service"}'
+        values: '0+500x120'            # las correcciones no cuentan como rechazo
+    alert_rule_test:
+      - eval_time: 10m                 # todavia dentro de los 15 minutos de espera
+        alertname: EtlTasaDeRechazoAlta
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: EtlTasaDeRechazoAlta
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Mas del 5% de las lineas extraidas se rechazan por errores de calidad"
+              description: "Tasa de rechazo en las ultimas 24 horas: 8%. Revisa el dashboard <<Calidad de datos>>."
+
+  - interval: 1m
+    input_series:
+      - series: 'etl_filas_extraidas_total{application="etl-service"}'
+        values: '0+1000x120'
+      - series: 'etl_excepciones_total{regla="CANTIDAD_NO_POSITIVA", severidad="ERROR", application="etl-service"}'
+        values: '0+10x120'             # 1%: normal
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: EtlTasaDeRechazoAlta
+        exp_alerts: []
+
+  #  Latencia p95 de la API OLAP
+  - interval: 1m
+    input_series:
+      # Todas las consultas de "consulta" tardan entre 1 y 2.5 s
+      - series: 'olap_consulta_duracion_seconds_bucket{le="0.5", operacion="consulta", origen="fact_ventas"}'
+        values: '0+0x30'
+      - series: 'olap_consulta_duracion_seconds_bucket{le="1.0", operacion="consulta", origen="fact_ventas"}'
+        values: '0+0x30'
+      - series: 'olap_consulta_duracion_seconds_bucket{le="2.5", operacion="consulta", origen="fact_ventas"}'
+        values: '0+10x30'
+      - series: 'olap_consulta_duracion_seconds_bucket{le="+Inf", operacion="consulta", origen="fact_ventas"}'
+        values: '0+10x30'
+      # Las de "pivot" son rapidas
+      - series: 'olap_consulta_duracion_seconds_bucket{le="0.5", operacion="pivot", origen="fact_ventas"}'
+        values: '0+10x30'
+      - series: 'olap_consulta_duracion_seconds_bucket{le="1.0", operacion="pivot", origen="fact_ventas"}'
+        values: '0+10x30'
+      - series: 'olap_consulta_duracion_seconds_bucket{le="2.5", operacion="pivot", origen="fact_ventas"}'
+        values: '0+10x30'
+      - series: 'olap_consulta_duracion_seconds_bucket{le="+Inf", operacion="pivot", origen="fact_ventas"}'
+        values: '0+10x30'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ApiOlapLatenciaAlta
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: ApiOlapLatenciaAlta
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              operacion: consulta
+            exp_annotations:
+              summary: "La latencia p95 de la operacion OLAP consulta supera 1 segundo"
+              description: "p95 actual: 2.425s."
+
+  #  Errores 5xx de la API
+  - interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{application="olap-api", status="200", uri="/api/v1/olap/consulta"}'
+        values: '0+90x30'
+      - series: 'http_server_requests_seconds_count{application="olap-api", status="500", uri="/api/v1/olap/consulta"}'
+        values: '0+10x30'              # 10% de errores
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: ApiOlapErrores5xx
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Mas del 5% de las respuestas de la API OLAP son errores del servidor"
+              description: "Proporcion de errores 5xx: 10%."
+
+  #  Servicio caido
+  - interval: 1m
+    input_series:
+      - series: 'up{job="olap-api", instance="olap-api:8080"}'
+        values: '1 1 1 0 0 0 0 0 0 0'
+      - series: 'up{job="etl-service", instance="etl-service:8081"}'
+        values: '1 1 1 1 1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: ServicioCaido
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: ServicioCaido
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: olap-api
+              instance: "olap-api:8080"
+            exp_annotations:
+              summary: "El servicio olap-api no responde a Prometheus"
+              description: "Prometheus no puede leer olap-api:8080 desde hace mas de 2 minutos."

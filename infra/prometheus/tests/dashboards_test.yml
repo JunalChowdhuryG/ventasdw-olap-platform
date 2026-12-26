@@ -1,0 +1,81 @@
+# Comprueba con datos de ejemplo que las consultas PromQL clave de los dashboards devuelven lo esperado
+# (se redondea a milesimas solo para evitar diferencias de coma flotante en la comparacion):
+#   promtool test rules infra/prometheus/tests/dashboards_test.yml
+rule_files: []
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'etl_ultima_ejecucion_exitosa_timestamp{application="etl-service"}'
+        values: '3600+0x300'
+      - series: 'olap_cache_aciertos_total{operacion="consulta"}'
+        values: '0+30x30'
+      - series: 'olap_cache_fallos_total{operacion="consulta"}'
+        values: '0+10x30'
+      - series: 'olap_consulta_duracion_seconds_sum{operacion="consulta", origen="mv_ventas_mensual_categoria"}'
+        values: '0+2x30'
+      - series: 'olap_consulta_duracion_seconds_count{operacion="consulta", origen="mv_ventas_mensual_categoria"}'
+        values: '0+20x30'
+      - series: 'olap_consulta_duracion_seconds_sum{operacion="consulta", origen="fact_ventas"}'
+        values: '0+6x30'
+      - series: 'olap_consulta_duracion_seconds_count{operacion="consulta", origen="fact_ventas"}'
+        values: '0+10x30'
+      - series: 'olap_consultas_total{operacion="consulta"}'
+        values: '0+30x30'
+      - series: 'olap_consultas_total{operacion="pivot"}'
+        values: '0+10x30'
+      - series: 'olap_consulta_duracion_seconds_bucket{le="0.1", operacion="consulta"}'
+        values: '0+90x30'
+      - series: 'olap_consulta_duracion_seconds_bucket{le="1.0", operacion="consulta"}'
+        values: '0+100x30'
+      - series: 'olap_consulta_duracion_seconds_bucket{le="+Inf", operacion="consulta"}'
+        values: '0+100x30'
+      - series: 'etl_ejecuciones_total{estado="EXITOSA", tipo="INCREMENTAL"}'
+        values: '0+1x30'
+    promql_expr_test:
+      # Stat <<Ultima ejecucion exitosa hace>>: tiempo actual menos el instante guardado
+      - expr: time() - max(etl_ultima_ejecucion_exitosa_timestamp)
+        eval_time: 2h
+        exp_samples:
+          - labels: '{}'
+            value: 3600
+      # Stat <<Aciertos de cache>>: 30 aciertos contra 10 fallos = 75 %
+      - expr: round(sum(rate(olap_cache_aciertos_total[5m])) / (sum(rate(olap_cache_aciertos_total[5m])) + sum(rate(olap_cache_fallos_total[5m]))), 0.001)
+        eval_time: 20m
+        exp_samples:
+          - labels: '{}'
+            value: 0.75
+      # Latencia media por origen: el agregado tarda 0.1 s y la tabla de hechos 0.6 s
+      - expr: round(sum by (origen) (rate(olap_consulta_duracion_seconds_sum[5m])) / sum by (origen) (rate(olap_consulta_duracion_seconds_count[5m])), 0.001)
+        eval_time: 20m
+        exp_samples:
+          - labels: '{origen="mv_ventas_mensual_categoria"}'
+            value: 0.1
+          - labels: '{origen="fact_ventas"}'
+            value: 0.6
+      # Consultas por minuto (30 + 10 por minuto)
+      - expr: round(sum(rate(olap_consultas_total[5m])) * 60 or vector(0), 0.001)
+        eval_time: 20m
+        exp_samples:
+          - labels: '{}'
+            value: 40
+      # p95: 90 % de las consultas caen bajo 0.1 s y el 10 % restante entre 0.1 y 1 s: el percentil 95 esta en la mitad de ese tramo
+      - expr: round(histogram_quantile(0.95, sum by (le) (rate(olap_consulta_duracion_seconds_bucket[5m]))), 0.001)
+        eval_time: 20m
+        exp_samples:
+          - labels: '{}'
+            value: 0.55
+      # Sin ninguna ejecucion fallida, el stat muestra 0 en lugar de quedar vacio
+      - expr: sum(increase(etl_ejecuciones_total{estado="FALLIDA"}[24h])) or vector(0)
+        eval_time: 20m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      # Ejecuciones exitosas en 24 h con datos de solo 20 minutos (Prometheus extrapola el incremento)
+      - expr: sum(increase(etl_ejecuciones_total{estado="EXITOSA"}[24h])) or vector(0)
+        eval_time: 20m
+        exp_samples:
+          - labels: '{}'
+            value: 20
