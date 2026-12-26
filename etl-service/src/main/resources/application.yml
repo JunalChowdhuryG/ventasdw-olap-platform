@@ -1,0 +1,44 @@
+server:
+  port: 8081
+
+spring:
+  application:
+    name: etl-service
+  flyway:
+    # Migraciones con el usuario dueño  
+    url: ${DWH_URL:jdbc:postgresql://localhost:5433/dwh?reWriteBatchedInserts=true}
+    user: ${DWH_OWNER_USER:dwh}
+    password: ${DWH_OWNER_PASSWORD:dwh}
+    locations: classpath:db/migration/dwh
+    # 
+    default-schema: public
+
+etl:
+  csv-directorio: ${ETL_CSV_DIRECTORIO:../oltp-generator/data/csv}   # carpeta con los CSV del canal online
+  tipo-cambio-usd: 3.70       # soles por dolar para convertir los precios del CSV
+  solape-minutos: 5           # ventana que se relee antes del watermark (seguro: las cargas son idempotentes)
+  cron: "0 30 1 * * *"        # hora de Lima
+  activo: true
+
+# Destino: DWH 
+dwh:
+  datasource:
+    jdbc-url: ${DWH_URL:jdbc:postgresql://localhost:5433/dwh?reWriteBatchedInserts=true}
+    username: ${DWH_ETL_USER:u_etl}
+    password: ${DWH_ETL_PASSWORD:u_etl}
+
+# Fuente: OLTP  
+oltp:
+  datasource:
+    jdbc-url: ${OLTP_URL:jdbc:postgresql://localhost:5432/oltp}
+    username: ${OLTP_RO_USER:oltp_ro}
+    password: ${OLTP_RO_PASSWORD:oltp_ro}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  metrics:
+    tags:
+      application: ${spring.application.name}
